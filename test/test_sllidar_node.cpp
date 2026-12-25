@@ -60,7 +60,11 @@ class FakeDriver : public ILidarDriver
 public:
   std::deque<Sweep> sweeps;
   int grabs = 0;
+  int starts = 0;
+  int failing_starts = 0;
+  int failing_mode_queries = 0;
   bool motor_on = false;
+  bool scanning = false;
 
   sl_result connect(IChannel *) override {return SL_RESULT_OK;}
   void disconnect() override {}
@@ -68,6 +72,7 @@ public:
   sl_result reset(sl_u32) override {return SL_RESULT_OK;}
   sl_result getAllSupportedScanModes(std::vector<LidarScanMode> & modes, sl_u32) override
   {
+    if (failing_mode_queries-- > 0) {return SL_RESULT_OPERATION_TIMEOUT;}
     modes.push_back(express());
     return SL_RESULT_OK;
   }
@@ -105,7 +110,11 @@ public:
     return SL_RESULT_OPERATION_NOT_SUPPORT;
   }
   sl_result getDeviceMacAddr(sl_u8 *, sl_u32) override {return SL_RESULT_OPERATION_NOT_SUPPORT;}
-  sl_result stop(sl_u32) override {return SL_RESULT_OK;}
+  sl_result stop(sl_u32) override
+  {
+    scanning = false;
+    return SL_RESULT_OK;
+  }
   sl_result grabScanDataHq(Node * nodes, size_t & count, sl_u32 timeout) override
   {
     sl_u64 stamp;
@@ -173,7 +182,10 @@ private:
   }
   sl_result start(LidarScanMode * used)
   {
-    motor_on = true;
+    ++starts;
+    motor_on = true;  // The SDK spins the motor up before it sends the scan command.
+    if (failing_starts-- > 0) {return SL_RESULT_OPERATION_TIMEOUT;}
+    scanning = true;
     *used = express();
     return SL_RESULT_OK;
   }
@@ -271,6 +283,49 @@ TEST_F(SllidarNode, UncompensatedEmptySweepTerminates)
   EXPECT_EQ(scans[0].ranges.size(), 357u);
   EXPECT_EQ(returns(scans[0]), 0u);
   EXPECT_EQ(returns(scans[1]), 355u);
+}
+
+TEST_F(SllidarNode, UnsupportedModeStopsTheMotorAndFails)
+{
+  EXPECT_NE(run({"scan_mode:=Boost"}), 0);
+  EXPECT_EQ(driver->starts, 0);
+  EXPECT_EQ(driver->grabs, 0);
+  EXPECT_FALSE(driver->motor_on);
+}
+
+TEST_F(SllidarNode, FailedStartIsRetriedThenStopsTheMotorAndFails)
+{
+  for (const char * mode : {"''", "Express"}) {
+    SCOPED_TRACE(mode);
+    driver->starts = 0;
+    driver->failing_starts = 100;
+    EXPECT_NE(run({std::string("scan_mode:=") + mode}), 0);
+    EXPECT_EQ(driver->starts, 3);
+    EXPECT_EQ(driver->grabs, 0);
+    EXPECT_FALSE(driver->motor_on);
+    EXPECT_FALSE(driver->scanning);
+    rclcpp::shutdown();
+  }
+}
+
+TEST_F(SllidarNode, FailedModeQueryFails)
+{
+  driver->failing_mode_queries = 100;
+  EXPECT_NE(run({"scan_mode:=Express"}), 0);
+  EXPECT_EQ(driver->starts, 0);
+  EXPECT_EQ(driver->grabs, 0);
+  EXPECT_FALSE(driver->motor_on);
+}
+
+TEST_F(SllidarNode, TransientStartFailureRecovers)
+{
+  driver->failing_mode_queries = 1;
+  driver->failing_starts = 1;
+  driver->sweeps = {sweep(355, 2)};
+  EXPECT_EQ(run({"scan_mode:=Express", "angle_compensate:=true"}), 0);
+  EXPECT_EQ(driver->starts, 2);
+  ASSERT_EQ(scans.size(), 1u);
+  EXPECT_EQ(scans[0].ranges.size(), 720u);
 }
 }  // namespace
 

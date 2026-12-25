@@ -193,6 +193,41 @@ class SLlidarNode : public rclcpp::Node
         return true;
     }
 
+    // Clears retry if another attempt cannot help.
+    sl_result start_scan(LidarScanMode& current_scan_mode, bool& retry)
+    {
+        sl_result op_result;
+        if (scan_mode.empty()) {
+            op_result = drv->startScan(false /* not force scan */, true /* use typical scan mode */, 0, &current_scan_mode);
+        } else {
+            std::vector<LidarScanMode> allSupportedScanModes;
+            op_result = drv->getAllSupportedScanModes(allSupportedScanModes);
+
+            if (SL_IS_OK(op_result)) {
+                sl_u16 selectedScanMode = sl_u16(-1);
+                for (std::vector<LidarScanMode>::iterator iter = allSupportedScanModes.begin(); iter != allSupportedScanModes.end(); iter++) {
+                    if (iter->scan_mode == scan_mode) {
+                        selectedScanMode = iter->id;
+                        break;
+                    }
+                }
+
+                if (selectedScanMode == sl_u16(-1)) {
+                    RCLCPP_ERROR(this->get_logger(),"scan mode `%s' is not supported by lidar, supported modes:", scan_mode.c_str());
+                    for (std::vector<LidarScanMode>::iterator iter = allSupportedScanModes.begin(); iter != allSupportedScanModes.end(); iter++) {
+                        RCLCPP_ERROR(this->get_logger(),"\t%s: max_distance: %.1f m, Point number: %.1fK",  iter->scan_mode,
+                                iter->max_distance, (1000/iter->us_per_sample));
+                    }
+                    op_result = SL_RESULT_OPERATION_FAIL;
+                    retry = false;
+                } else {
+                    op_result = drv->startScanExpress(false /* not force scan */, selectedScanMode, 0, &current_scan_mode);
+                }
+            }
+        }
+        return op_result;
+    }
+
     static float getAngle(const sl_lidar_response_measurement_node_hq_t& node)
     {
         return node.angle_z_q14 * 90.f / 16384.f;
@@ -308,32 +343,12 @@ public:
         drv->setMotorSpeed();
 
         LidarScanMode current_scan_mode;
-        if (scan_mode.empty()) {
-            op_result = drv->startScan(false /* not force scan */, true /* use typical scan mode */, 0, &current_scan_mode);
-        } else {
-            std::vector<LidarScanMode> allSupportedScanModes;
-            op_result = drv->getAllSupportedScanModes(allSupportedScanModes);
-
-            if (SL_IS_OK(op_result)) {
-                sl_u16 selectedScanMode = sl_u16(-1);
-                for (std::vector<LidarScanMode>::iterator iter = allSupportedScanModes.begin(); iter != allSupportedScanModes.end(); iter++) {
-                    if (iter->scan_mode == scan_mode) {
-                        selectedScanMode = iter->id;
-                        break;
-                    }
-                }
-
-                if (selectedScanMode == sl_u16(-1)) {
-                    RCLCPP_ERROR(this->get_logger(),"scan mode `%s' is not supported by lidar, supported modes:", scan_mode.c_str());
-                    for (std::vector<LidarScanMode>::iterator iter = allSupportedScanModes.begin(); iter != allSupportedScanModes.end(); iter++) {
-                        RCLCPP_ERROR(this->get_logger(),"\t%s: max_distance: %.1f m, Point number: %.1fK",  iter->scan_mode,
-                                iter->max_distance, (1000/iter->us_per_sample));
-                    }
-                    op_result = SL_RESULT_OPERATION_FAIL;
-                } else {
-                    op_result = drv->startScanExpress(false /* not force scan */, selectedScanMode, 0, &current_scan_mode);
-                }
-            }
+        bool retry = true;
+        op_result = start_scan(current_scan_mode, retry);
+        for (int attempt = 1; SL_IS_FAIL(op_result) && retry && attempt < 3 && rclcpp::ok() && !need_exit; attempt++) {
+            RCLCPP_WARN(this->get_logger(),"Can not start scan: %08x, retrying", op_result);
+            rclcpp::sleep_for(std::chrono::seconds(1));
+            op_result = start_scan(current_scan_mode, retry);
         }
 
         if(SL_IS_OK(op_result))
@@ -349,7 +364,11 @@ public:
         }
         else
         {
-            RCLCPP_ERROR(this->get_logger(),"Can not start scan: %08x!", op_result);
+            // Exit so that supervision sees the failure, not a live node without scans.
+            RCLCPP_ERROR(this->get_logger(),"Can not start scan: %08x! Stopping the motor and exiting", op_result);
+            drv->setMotorSpeed(0);
+            drv->stop();
+            return -1;
         }
 
         rclcpp::Time start_scan_time;
