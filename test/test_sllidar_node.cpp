@@ -21,6 +21,7 @@
 #include <cmath>
 #include <cstdio>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <string>
 #include <thread>
@@ -54,12 +55,13 @@ Sweep sweep(size_t count, float metres)
   return nodes;
 }
 
-// Hands out the scripted sweeps, then asks the node to exit.
+// Hands out the scripted sweeps (an empty one is a read timeout), then asks the node to exit.
 class FakeDriver : public ILidarDriver
 {
 public:
   std::deque<Sweep> sweeps;
   std::chrono::milliseconds read_time{0};  // How long every other read blocks.
+  std::function<void()> on_first_grab;
   int grabs = 0;
   int starts = 0;
   int failing_starts = 0;
@@ -124,13 +126,17 @@ public:
   sl_result grabScanDataHqWithTimeStamp(
     Node * nodes, size_t & count, sl_u64 & stamp, sl_u32) override
   {
-    ++grabs;
+    if (++grabs == 1 && on_first_grab) {on_first_grab();}
     stamp = 0;
     if (sweeps.empty()) {
       need_exit = true;
       return SL_RESULT_OPERATION_TIMEOUT;
     }
     if (grabs % 2 == 0) {std::this_thread::sleep_for(read_time);}
+    if (sweeps.front().empty()) {
+      sweeps.pop_front();
+      return SL_RESULT_OPERATION_TIMEOUT;
+    }
     count = sweeps.front().size();
     std::copy(sweeps.front().begin(), sweeps.front().end(), nodes);
     sweeps.pop_front();
@@ -207,6 +213,14 @@ protected:
   }
   void TearDown() override {rclcpp::shutdown();}
 
+  // For nodes that must exist before run() initializes the default context.
+  static rclcpp::Context::SharedPtr context()
+  {
+    auto own = std::make_shared<rclcpp::Context>();
+    own->init(0, nullptr);
+    return own;
+  }
+
   // Runs work_loop() with these parameters and returns its exit code.
   int run(std::vector<std::string> parameters = {"angle_compensate:=true"})
   {
@@ -218,7 +232,8 @@ protected:
     for (const auto & word : words) {argv.push_back(word.c_str());}
     rclcpp::init(static_cast<int>(argv.size()), argv.data());
 
-    const size_t expected = driver->sweeps.size();
+    const size_t expected = std::count_if(
+      driver->sweeps.begin(), driver->sweeps.end(), [](const Sweep & s) {return !s.empty();});
     auto node = std::make_shared<SLlidarNode>();
     auto listener = std::make_shared<rclcpp::Node>("listener");
     auto sub = listener->create_subscription<LaserScan>(
@@ -343,6 +358,38 @@ TEST_F(SllidarNode, TransientStartFailureRecovers)
   EXPECT_EQ(driver->starts, 2);
   ASSERT_EQ(scans.size(), 1u);
   EXPECT_EQ(scans[0].ranges.size(), 720u);
+}
+
+TEST_F(SllidarNode, LostScansStopTheMotorAndFail)
+{
+  driver->sweeps = {sweep(355, 2), sweep(355, 2)};
+  driver->sweeps.resize(20);  // The port is gone: every later read times out.
+  EXPECT_NE(run(), 0);
+  EXPECT_EQ(driver->grabs, 5);
+  EXPECT_FALSE(driver->motor_on);
+  EXPECT_FALSE(driver->scanning);
+}
+
+TEST_F(SllidarNode, IsolatedTimeoutsKeepRunning)
+{
+  driver->sweeps = {{}, {}, sweep(355, 2), {}, {}, sweep(355, 2), {}, {}};
+  EXPECT_EQ(run(), 0);
+  EXPECT_EQ(scans.size(), 2u);
+}
+
+TEST_F(SllidarNode, StoppedMotorIsNotALostLidar)
+{
+  auto caller = std::make_shared<rclcpp::Node>("caller", rclcpp::NodeOptions().context(context()));
+  auto stop = caller->create_client<std_srvs::srv::Empty>("stop_motor");
+  driver->sweeps = {sweep(355, 2)};
+  driver->sweeps.resize(20);
+  driver->on_first_grab = [&] {
+      ASSERT_TRUE(stop->wait_for_service(std::chrono::seconds(10)));
+      stop->async_send_request(std::make_shared<std_srvs::srv::Empty::Request>());
+      std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    };
+  EXPECT_EQ(run(), 0);
+  EXPECT_EQ(driver->grabs, 21);
 }
 }  // namespace
 

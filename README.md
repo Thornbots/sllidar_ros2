@@ -21,6 +21,11 @@ not from this package's launch files. The container's `/dev/rplidar` hotplug rul
 [`98-rplidar.rules`](../isaac_ros_common/docker/udev_rules/98-rplidar.rules);
 `scripts/rplidar.rules` is only for a bare host.
 
+`sllidar_node` exits nonzero when a scan cannot start, or after three reads in a row (about 6 s)
+bring no scan, for example after the lidar is unplugged. It does not reopen the port itself:
+`auto.launch.py` respawns it; other launch files here do not. Stopping the motor with the
+`stop_motor` service does not count as lost scans.
+
 ## Supported SLAMTEC LIDAR
 
 | Lidar Model |

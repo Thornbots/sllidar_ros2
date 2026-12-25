@@ -52,6 +52,9 @@ using namespace sl;
 
 bool need_exit = false;
 
+// Each failed grab blocks for the SDK's 2 s timeout; the slowest lidar turns in well under 1 s.
+constexpr int MAX_FAILED_GRABS = 3;
+
 class SLlidarNode : public rclcpp::Node
 {
   public:
@@ -160,6 +163,7 @@ class SLlidarNode : public rclcpp::Node
             return false;
 
         RCLCPP_DEBUG(this->get_logger(),"Stop motor");
+        motor_stopped = true;
         drv->setMotorSpeed(0);
         return true;
     }
@@ -185,6 +189,8 @@ class SLlidarNode : public rclcpp::Node
             if (SL_IS_FAIL(ans)) {
                 RCLCPP_WARN(this->get_logger(), "Failed to start scan: %08x", ans);
             }
+            motor_stopped = false;
+            failed_grabs = 0;
         } else {
             RCLCPP_INFO(this->get_logger(),"lost connection");
             return false;
@@ -384,6 +390,7 @@ public:
             scan_duration = count * current_scan_mode.us_per_sample * 1e-6;
 
             if (op_result == SL_RESULT_OK) {
+                failed_grabs = 0;
                 op_result = drv->ascendScanData(nodes, count);
                 // It fails only when every sample is invalid. Compensation skips those, so an
                 // empty sweep keeps the fixed grid that rf2o locks onto at its first scan.
@@ -449,6 +456,16 @@ public:
                                 angle_min, angle_max, max_distance,
                                 frame_id);
                 }
+            } else if (!motor_stopped && !need_exit && rclcpp::ok()) {
+                failed_grabs++;
+                RCLCPP_WARN(this->get_logger(),"No scan from the lidar: %08x (%d of %d)", op_result, failed_grabs, MAX_FAILED_GRABS);
+                if (failed_grabs >= MAX_FAILED_GRABS) {
+                    // The SDK never reopens a lost port. Exit so that supervision starts afresh.
+                    RCLCPP_ERROR(this->get_logger(),"Lidar scans lost. Stopping the motor and exiting");
+                    drv->setMotorSpeed(0);
+                    drv->stop();
+                    return -1;
+                }
             }
 
             rclcpp::spin_some(shared_from_this());
@@ -482,6 +499,8 @@ public:
     size_t angle_compensate_multiple = 1;//it stand of angle compensate at per 1 degree
     std::string scan_mode;
     float scan_frequency;
+    bool motor_stopped = false;  // by the stop_motor service: no scans are expected
+    int failed_grabs = 0;
 
     ILidarDriver * drv;    
 };
