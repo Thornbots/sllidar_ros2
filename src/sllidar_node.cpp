@@ -372,7 +372,6 @@ public:
         }
 
         rclcpp::Time start_scan_time;
-        rclcpp::Time end_scan_time;
         double scan_duration;
         while (rclcpp::ok() && !need_exit) {
             sl_lidar_response_measurement_node_hq_t nodes[8192];
@@ -380,8 +379,9 @@ public:
 
             start_scan_time = this->now();
             op_result = drv->grabScanDataHq(nodes, count);
-            end_scan_time = this->now();
-            scan_duration = (end_scan_time - start_scan_time).seconds();
+            // One turn at the lidar's fixed sample rate. The read time is no measure of it: the
+            // SDK may already hold a finished sweep.
+            scan_duration = count * current_scan_mode.us_per_sample * 1e-6;
 
             if (op_result == SL_RESULT_OK) {
                 op_result = drv->ascendScanData(nodes, count);
