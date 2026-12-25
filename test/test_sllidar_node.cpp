@@ -61,7 +61,7 @@ class FakeDriver : public ILidarDriver
 public:
   std::deque<Sweep> sweeps;
   std::chrono::milliseconds read_time{0};  // How long every other read blocks.
-  std::function<void()> on_first_grab;
+  std::function<bool()> repeat_sweep;  // While true, the first sweep is handed out again.
   int grabs = 0;
   int starts = 0;
   int failing_starts = 0;
@@ -126,7 +126,7 @@ public:
   sl_result grabScanDataHqWithTimeStamp(
     Node * nodes, size_t & count, sl_u64 & stamp, sl_u32) override
   {
-    if (++grabs == 1 && on_first_grab) {on_first_grab();}
+    ++grabs;
     stamp = 0;
     if (sweeps.empty()) {
       need_exit = true;
@@ -139,7 +139,7 @@ public:
     }
     count = sweeps.front().size();
     std::copy(sweeps.front().begin(), sweeps.front().end(), nodes);
-    sweeps.pop_front();
+    if (!repeat_sweep || !repeat_sweep()) {sweeps.pop_front();}
     return SL_RESULT_OK;
   }
   sl_result ascendScanData(Node * nodes, size_t count) override
@@ -383,13 +383,18 @@ TEST_F(SllidarNode, StoppedMotorIsNotALostLidar)
   auto stop = caller->create_client<std_srvs::srv::Empty>("stop_motor");
   driver->sweeps = {sweep(355, 2)};
   driver->sweeps.resize(20);
-  driver->on_first_grab = [&] {
-      ASSERT_TRUE(stop->wait_for_service(std::chrono::seconds(10)));
+  // A request sent before the node has matched the client is lost, so repeat it, and
+  // hold back the timeouts until the motor has stopped.
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  driver->repeat_sweep = [&] {
+      if (!driver->motor_on || std::chrono::steady_clock::now() > deadline) {return false;}
       stop->async_send_request(std::make_shared<std_srvs::srv::Empty::Request>());
-      std::this_thread::sleep_for(std::chrono::milliseconds(300));
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      return true;
     };
   EXPECT_EQ(run(), 0);
-  EXPECT_EQ(driver->grabs, 21);
+  EXPECT_FALSE(driver->motor_on);
+  EXPECT_TRUE(driver->sweeps.empty());
 }
 }  // namespace
 
