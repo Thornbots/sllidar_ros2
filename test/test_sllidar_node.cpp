@@ -59,6 +59,7 @@ class FakeDriver : public ILidarDriver
 {
 public:
   std::deque<Sweep> sweeps;
+  std::chrono::milliseconds read_time{0};  // How long every other read blocks.
   int grabs = 0;
   int starts = 0;
   int failing_starts = 0;
@@ -129,6 +130,7 @@ public:
       need_exit = true;
       return SL_RESULT_OPERATION_TIMEOUT;
     }
+    if (grabs % 2 == 0) {std::this_thread::sleep_for(read_time);}
     count = sweeps.front().size();
     std::copy(sweeps.front().begin(), sweeps.front().end(), nodes);
     sweeps.pop_front();
@@ -283,6 +285,21 @@ TEST_F(SllidarNode, UncompensatedEmptySweepTerminates)
   EXPECT_EQ(scans[0].ranges.size(), 357u);
   EXPECT_EQ(returns(scans[0]), 0u);
   EXPECT_EQ(returns(scans[1]), 355u);
+}
+
+TEST_F(SllidarNode, PeriodDoesNotDependOnReadLatency)
+{
+  // The first and third sweeps are already waiting in the SDK; the second blocks.
+  driver->sweeps = {sweep(357, 2), sweep(355, 2), sweep(357, 0)};
+  driver->read_time = std::chrono::milliseconds(200);
+  EXPECT_EQ(run(), 0);
+  ASSERT_EQ(scans.size(), 3u);
+  const double periods[] = {357 * 250e-6, 355 * 250e-6, 357 * 250e-6};
+  for (size_t i = 0; i < 3; ++i) {
+    SCOPED_TRACE(i);
+    EXPECT_NEAR(scans[i].scan_time, periods[i], 1e-6);
+    EXPECT_NEAR(scans[i].time_increment, periods[i] / 719, 1e-8);
+  }
 }
 
 TEST_F(SllidarNode, UnsupportedModeStopsTheMotorAndFails)
