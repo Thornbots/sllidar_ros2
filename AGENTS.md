@@ -13,7 +13,7 @@ Container hotplug rules live in `../isaac_ros_common/docker/udev_rules/98-rplida
 `scripts/rplidar.rules` is host-only. Intentional upstream diffs: A2M8
 `scan_mode` Boost, that udev rule, `create_udev_rules.sh`'s package name,
 lint/test-only CMake and `package.xml` edits, and `sllidar_node.cpp` keeping
-the compensated grid on empty sweeps. `test/` is ours: it runs the node against
+the compensated grid on empty sweeps and exiting when the scan cannot start. `test/` is ours: it runs the node against
 a scripted driver.
 
 ## Open
