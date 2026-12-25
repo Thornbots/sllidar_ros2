@@ -366,6 +366,9 @@ public:
 
             if (op_result == SL_RESULT_OK) {
                 op_result = drv->ascendScanData(nodes, count);
+                // It fails only when every sample is invalid. Compensation skips those, so an
+                // empty sweep keeps the fixed grid that rf2o locks onto at its first scan.
+                if (angle_compensate && op_result == SL_RESULT_OPERATION_FAIL) op_result = SL_RESULT_OK;
                 float angle_min = DEG2RAD(0.0f);
                 float angle_max = DEG2RAD(360.0f);
                 if (op_result == SL_RESULT_OK) {
