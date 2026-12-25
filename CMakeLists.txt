@@ -80,6 +80,11 @@ ament_export_dependencies(sensor_msgs)
 ament_export_include_directories(include)
 
 if(BUILD_TESTING)
+  find_package(ament_cmake_pytest REQUIRED)
+  # The image's pip anyio ships a pytest plugin that breaks apt pytest.
+  ament_add_pytest_test(test_a2m8_launch test/test_a2m8_launch.py
+    ENV "PYTEST_ADDOPTS=-p no:anyio")
+
   # Lint only Thornbots files: Slamtec's sdk/, src/ and launch/ stay as upstream
   # ships them, so merges from Slamtec stay clean. see AGENTS.md
   file(GLOB_RECURSE _upstream RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}
