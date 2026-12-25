@@ -90,11 +90,17 @@ if(BUILD_TESTING)
   )
   # flake8 splits excludes on whitespace, so "sllidar_a2m12_launch .py" needs a pattern.
   set(AMENT_LINT_AUTO_FILE_EXCLUDE ${_upstream} "launch/sllidar_a2m12_launch*")
-  # No Thornbots C++ or license headers here yet; re-enable these if that changes.
-  set(AMENT_LINT_AUTO_EXCLUDE
-    ament_cmake_copyright ament_cmake_cppcheck ament_cmake_cpplint ament_cmake_uncrustify)
+  # ament_copyright wants a CONTRIBUTING.md and a LICENSE it recognizes; upstream has neither.
+  set(AMENT_LINT_AUTO_EXCLUDE ament_cmake_copyright)
   find_package(ament_lint_auto REQUIRED)
   ament_lint_auto_find_test_dependencies()
+
+  # The node against a scripted driver; only the SDK's driver factory is replaced.
+  find_package(ament_cmake_gtest REQUIRED)
+  set(_test_sdk ${SLLIDAR_SDK_SRC})
+  list(FILTER _test_sdk EXCLUDE REGEX "/sl_lidar_driver\\.cpp$")
+  ament_add_gtest(test_sllidar_node test/test_sllidar_node.cpp test/sdk_driver.cpp ${_test_sdk})
+  ament_target_dependencies(test_sllidar_node rclcpp std_srvs sensor_msgs)
 endif()
 
 ament_package()

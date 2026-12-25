@@ -11,8 +11,10 @@ not change the robot. Frame/filter behavior belongs to `thornbots_pkg`,
 scan odometry to `rf2o_laser_odometry`.
 Container hotplug rules live in `../isaac_ros_common/docker/udev_rules/98-rplidar.rules`;
 `scripts/rplidar.rules` is host-only. Intentional upstream diffs: A2M8
-`scan_mode` Boost, that udev rule, `create_udev_rules.sh`'s package name, and
-lint-only CMake/`package.xml` edits.
+`scan_mode` Boost, that udev rule, `create_udev_rules.sh`'s package name,
+lint/test-only CMake and `package.xml` edits, and `sllidar_node.cpp` keeping
+the compensated grid on empty sweeps. `test/` is ours: it runs the node against
+a scripted driver.
 
 ## Open
 
