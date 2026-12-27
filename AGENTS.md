@@ -14,7 +14,8 @@ Container hotplug rules live in `../isaac_ros_common/docker/udev_rules/98-rplida
 `scan_mode` Boost, that udev rule, `create_udev_rules.sh`'s package name,
 lint/test-only CMake and `package.xml` edits, and `sllidar_node.cpp` keeping
 the compensated grid on empty sweeps, exiting when the scan cannot start or
-scans stop arriving, and taking `scan_time` from the sample count. `test/` is ours: it runs the node
+scans stop arriving, taking `scan_time` from the sample count, and the opt-in
+[first-sample stamp](README.md#scan-stamp). `test/` is ours: it runs the node
 against a scripted driver.
 
 ## Open

@@ -55,6 +55,9 @@ bool need_exit = false;
 // Each failed grab blocks for the SDK's 2 s timeout; the slowest lidar turns in well under 1 s.
 constexpr int MAX_FAILED_GRABS = 3;
 
+// A finished sweep waits in the SDK for at most about one more turn, unless we stall.
+constexpr std::chrono::microseconds MAX_SAMPLE_AGE = std::chrono::seconds(2);
+
 class SLlidarNode : public rclcpp::Node
 {
   public:
@@ -81,6 +84,7 @@ class SLlidarNode : public rclcpp::Node
         this->declare_parameter<bool>("angle_compensate", false);
         this->declare_parameter<std::string>("scan_mode",std::string());
         this->declare_parameter<float>("scan_frequency",10);
+        stamp_from_first_sample = this->declare_parameter<bool>("stamp_from_first_sample", false);
         
         this->get_parameter_or<std::string>("channel_type", channel_type, "serial");
         this->get_parameter_or<std::string>("tcp_ip", tcp_ip, "192.168.0.7"); 
@@ -234,6 +238,30 @@ class SLlidarNode : public rclcpp::Node
         return op_result;
     }
 
+    // ROS time of the SDK's first-sample time, which is on the host's CLOCK_MONOTONIC (steady_clock).
+    // Only the sample's age crosses clocks, so a ROS clock step cannot leave a stale offset behind.
+    // An unusable time gives the fallback, with a warning when that starts.
+    rclcpp::Time first_sample_stamp(sl_u64 sample_us, const rclcpp::Time& fallback)
+    {
+        const auto steady_now = std::chrono::steady_clock::now().time_since_epoch();
+        const rclcpp::Time ros_now = this->now();
+        const auto age = std::chrono::duration_cast<std::chrono::microseconds>(steady_now) -
+                         std::chrono::microseconds(sample_us);
+        const char* problem = nullptr;
+        if (this->get_clock()->ros_time_is_active()) problem = "simulated time is in use";
+        else if (sample_us == 0) problem = "the SDK gave none";
+        else if (age.count() < 0) problem = "it is in the future";
+        else if (age > MAX_SAMPLE_AGE) problem = "it is too old";
+        if (problem && !stamp_fallback) {
+            RCLCPP_WARN(this->get_logger(),
+                "Can not stamp scans from their first sample: %s (age %.3f s). Using the read's start time until it can",
+                problem, age.count() * 1e-6);
+        }
+        stamp_fallback = problem != nullptr;
+        if (problem) return fallback;
+        return ros_now - rclcpp::Duration(age);
+    }
+
     static float getAngle(const sl_lidar_response_measurement_node_hq_t& node)
     {
         return node.angle_z_q14 * 90.f / 16384.f;
@@ -384,7 +412,10 @@ public:
             size_t   count = _countof(nodes);
 
             start_scan_time = this->now();
-            op_result = drv->grabScanDataHq(nodes, count);
+            sl_u64 first_sample_us = 0;
+            op_result = drv->grabScanDataHqWithTimeStamp(nodes, count, first_sample_us);
+            if (stamp_from_first_sample && op_result == SL_RESULT_OK)
+                start_scan_time = first_sample_stamp(first_sample_us, start_scan_time);
             // One turn at the lidar's fixed sample rate. The read time is no measure of it: the
             // SDK may already hold a finished sweep.
             scan_duration = count * current_scan_mode.us_per_sample * 1e-6;
@@ -499,6 +530,8 @@ public:
     size_t angle_compensate_multiple = 1;//it stand of angle compensate at per 1 degree
     std::string scan_mode;
     float scan_frequency;
+    bool stamp_from_first_sample = false;
+    bool stamp_fallback = false;  // The last sweep's first-sample time was unusable.
     bool motor_stopped = false;  // by the stop_motor service: no scans are expected
     int failed_grabs = 0;
 
