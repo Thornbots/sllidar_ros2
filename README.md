@@ -26,6 +26,41 @@ bring no scan, for example after the lidar is unplugged. It does not reopen the 
 `auto.launch.py` respawns it; other launch files here do not. Stopping the motor with the
 `stop_motor` service does not count as lost scans.
 
+### Scan stamp
+
+`stamp_from_first_sample` (bool, default `false`, read at startup) chooses the scan's
+`header.stamp`:
+
+- `false`: `now()` just before the blocking read. It depends on when the node asked, not on when
+  the lidar measured.
+- `true`: when the sweep's first sample was measured, as estimated by the SDK, in ROS time. If that
+  time is missing, in the future or over 2 s old, or `use_sim_time` is on, the node uses the read's
+  start time and warns when that begins.
+
+Leave it off until the robot measurement
+([LIDAR-stamp](../docs/ROBOT_TESTS.md#lidar-and-camera)) shows it helps: it moves every scan's TF
+lookup, and offsets tuned to the old stamp must be tuned again.
+
+What the SDK time is:
+
+- A host estimate for every model; this SDK never uses a device clock. The SDK takes
+  `CLOCK_MONOTONIC` when a packet has arrived, then subtracts the packet's nominal transmission
+  time, the samples after this one in the packet, and 1.5 sample periods. USB and scheduling delays
+  are not corrected, so they make the stamp late.
+- In dense and ultra-dense scan modes the SDK dates samples from the packet after theirs, so
+  the stamp is about one packet late. The A2M8's Express and Boost modes do not have this error.
+
+`LaserScan` defines the stamp as the time of the first published ray. Ours is the first *measured*
+sample, which differs:
+
+- With `inverted: false` (the robot's setting) rays are published in reverse of measurement order.
+  The stamped sample is near the last ray, the first ray was measured about `scan_time` later, and
+  `time_increment` should be negative but is published positive. Do not deskew with
+  `stamp + i * time_increment`.
+- With `inverted: true` the first ray is close to the stamp. It is not exact: samples are sorted by
+  angle, `angle_compensate` moves them onto a fixed grid, and without it leading samples with no
+  return are dropped.
+
 ## Supported SLAMTEC LIDAR
 
 | Lidar Model |

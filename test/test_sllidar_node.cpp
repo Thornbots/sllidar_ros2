@@ -27,6 +27,8 @@
 #include <thread>
 #include <vector>
 
+#include "sdkcommon.h"  // NOLINT(build/include_subdir)
+
 #define main sllidar_node_main
 #include "../src/sllidar_node.cpp"  // NOLINT(build/include)
 #undef main
@@ -55,6 +57,19 @@ Sweep sweep(size_t count, float metres)
   return nodes;
 }
 
+// One scripted read: how long it blocks, and how old the first sample is when it returns.
+struct Read
+{
+  int blocks_ms;
+  int age_ms;
+};
+
+int64_t systemNs()
+{
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(
+    std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
 // Hands out the scripted sweeps (an empty one is a read timeout), then asks the node to exit.
 class FakeDriver : public ILidarDriver
 {
@@ -62,6 +77,10 @@ public:
   std::deque<Sweep> sweeps;
   std::chrono::milliseconds read_time{0};  // How long every other read blocks.
   std::function<bool()> repeat_sweep;  // While true, the first sweep is handed out again.
+  std::vector<Read> reads;  // Scripts timing per read, in place of read_time.
+  std::function<sl_u64(sl_u64)> corrupt_stamp;  // Replaces the SDK's first-sample time.
+  std::vector<int64_t> read_ns;  // System time when each scripted read began.
+  std::vector<int64_t> acquired_ns;  // System time of each scripted sweep's first sample.
   int grabs = 0;
   int starts = 0;
   int failing_starts = 0;
@@ -132,7 +151,14 @@ public:
       need_exit = true;
       return SL_RESULT_OPERATION_TIMEOUT;
     }
-    if (grabs % 2 == 0) {std::this_thread::sleep_for(read_time);}
+    if (static_cast<size_t>(grabs) <= reads.size()) {
+      const Read & read = reads[grabs - 1];
+      read_ns.push_back(systemNs());
+      std::this_thread::sleep_for(std::chrono::milliseconds(read.blocks_ms));
+      acquired_ns.push_back(systemNs() - read.age_ms * 1000000LL);
+      stamp = getus() - read.age_ms * 1000;  // The clock the SDK's unpackers use.
+      if (corrupt_stamp) {stamp = corrupt_stamp(stamp);}
+    } else if (grabs % 2 == 0) {std::this_thread::sleep_for(read_time);}
     if (sweeps.front().empty()) {
       sweeps.pop_front();
       return SL_RESULT_OPERATION_TIMEOUT;
@@ -315,6 +341,81 @@ TEST_F(SllidarNode, PeriodDoesNotDependOnReadLatency)
     EXPECT_NEAR(scans[i].scan_time, periods[i], 1e-6);
     EXPECT_NEAR(scans[i].time_increment, periods[i] / 719, 1e-8);
   }
+}
+
+// An 89 ms sweep: already waiting, just finished, after a long block, then waiting again.
+const std::vector<Read> kReads = {{0, 150}, {100, 95}, {200, 95}, {0, 180}};
+constexpr double kToleranceMs = 15;
+
+double msBetween(int64_t from_ns, const LaserScan & scan)
+{
+  return (rclcpp::Time(scan.header.stamp).nanoseconds() - from_ns) * 1e-6;
+}
+
+TEST_F(SllidarNode, FirstSampleStampTracksAcquisition)
+{
+  for (const char * compensate : {"true", "false"}) {
+    for (const char * inverted : {"true", "false"}) {
+      SCOPED_TRACE(std::string("compensate ") + compensate + ", inverted " + inverted);
+      SetUp();
+      scans.clear();
+      driver->sweeps.assign(kReads.size(), sweep(355, 2));
+      driver->reads = kReads;
+      EXPECT_EQ(
+        run({"stamp_from_first_sample:=true", std::string("angle_compensate:=") + compensate,
+          std::string("inverted:=") + inverted}), 0);
+      ASSERT_EQ(scans.size(), kReads.size());
+      for (size_t i = 0; i < scans.size(); ++i) {
+        EXPECT_NEAR(msBetween(driver->acquired_ns[i], scans[i]), 0, kToleranceMs) << "read " << i;
+      }
+      rclcpp::shutdown();
+    }
+  }
+}
+
+TEST_F(SllidarNode, DefaultStampIsTheReadStart)
+{
+  driver->sweeps.assign(kReads.size(), sweep(355, 2));
+  driver->reads = kReads;
+  EXPECT_EQ(run(), 0);
+  ASSERT_EQ(scans.size(), kReads.size());
+  for (size_t i = 0; i < scans.size(); ++i) {
+    EXPECT_NEAR(msBetween(driver->read_ns[i], scans[i]), 0, kToleranceMs) << "read " << i;
+  }
+}
+
+TEST_F(SllidarNode, UnusableFirstSampleTimeFallsBackToTheReadStart)
+{
+  const std::vector<std::function<sl_u64(sl_u64)>> corruptions = {
+    [](sl_u64) {return 0;},
+    [](sl_u64 stamp) {return stamp + 1000000;},
+    [](sl_u64 stamp) {return stamp - 10000000;},
+  };
+  const char * reasons[] = {"the SDK gave none", "it is in the future", "it is too old"};
+  for (size_t c = 0; c < corruptions.size(); ++c) {
+    SCOPED_TRACE(c);
+    SetUp();
+    scans.clear();
+    driver->sweeps = {sweep(355, 2)};
+    driver->reads = {{100, 95}};
+    driver->corrupt_stamp = corruptions[c];
+    testing::internal::CaptureStderr();
+    EXPECT_EQ(run({"stamp_from_first_sample:=true"}), 0);
+    const std::string log = testing::internal::GetCapturedStderr();
+    EXPECT_NE(log.find(reasons[c]), std::string::npos) << log;
+    ASSERT_EQ(scans.size(), 1u);
+    EXPECT_NEAR(msBetween(driver->read_ns[0], scans[0]), 0, kToleranceMs);
+    rclcpp::shutdown();
+  }
+}
+
+TEST_F(SllidarNode, SimulatedTimeIsNotMixedWithTheSdkClock)
+{
+  driver->sweeps = {sweep(355, 2)};
+  driver->reads = {{0, 95}};
+  EXPECT_EQ(run({"stamp_from_first_sample:=true", "use_sim_time:=true"}), 0);
+  ASSERT_EQ(scans.size(), 1u);
+  EXPECT_EQ(rclcpp::Time(scans[0].header.stamp).nanoseconds(), 0);  // No /clock here.
 }
 
 TEST_F(SllidarNode, UnsupportedModeStopsTheMotorAndFails)
