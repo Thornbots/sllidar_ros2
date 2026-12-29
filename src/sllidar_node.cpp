@@ -293,13 +293,14 @@ class SLlidarNode : public rclcpp::Node
         scan_msg->angle_increment = (scan_msg->angle_max - scan_msg->angle_min) / (double)(node_count-1);
 
         scan_msg->scan_time = scan_time;
-        scan_msg->time_increment = scan_time / (double)(node_count-1);
         scan_msg->range_min = 0.05;
         scan_msg->range_max = max_distance;//8.0;
 
         scan_msg->intensities.resize(node_count);
         scan_msg->ranges.resize(node_count);
         bool reverse_data = (!inverted && reversed) || (inverted && !reversed);
+        // Negative when the first ray published is the last one measured. See README.md, Scan stamp.
+        scan_msg->time_increment = (reverse_data ? -scan_time : scan_time) / (double)(node_count-1);
         if (!reverse_data) {
             for (size_t i = 0; i < node_count; i++) {
                 float read_value = (float) nodes[i].dist_mm_q2/4.0f/1000;

@@ -15,7 +15,7 @@
 #define RAD2DEG(x) ((x)*180./M_PI)
 
 static void scanCb(sensor_msgs::msg::LaserScan::SharedPtr scan) {
-  int count = scan->scan_time / scan->time_increment;
+  int count = scan->ranges.size();
   printf("[SLLIDAR INFO]: I heard a laser scan %s[%d]:\n", scan->header.frame_id.c_str(), count);
   printf("[SLLIDAR INFO]: angle_range : [%f, %f]\n", RAD2DEG(scan->angle_min),
          RAD2DEG(scan->angle_max));
