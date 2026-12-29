@@ -347,7 +347,9 @@ TEST_F(SllidarNode, TimeIncrementFollowsMeasurementOrder)
 {
   // Each sample's distance grows with measurement order, so the ranges show the ray order.
   Sweep ramp = sweep(360, 1);
-  for (size_t i = 0; i < ramp.size(); ++i) {ramp[i].dist_mm_q2 = 4000 + 40 * i;}
+  for (size_t i = 0; i < ramp.size(); ++i) {
+    ramp[i].dist_mm_q2 = 4000 + 40 * i;
+  }
   for (const char * compensate : {"true", "false"}) {
     for (const bool inverted : {false, true}) {
       SCOPED_TRACE(std::string("compensate ") + compensate + (inverted ? ", inverted" : ""));
