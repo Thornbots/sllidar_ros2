@@ -55,8 +55,8 @@ sample, which differs:
 
 - With `inverted: false` (the robot's setting) rays are published in reverse of measurement order.
   The stamped sample is near the last ray, the first ray was measured about `scan_time` later, and
-  `time_increment` should be negative but is published positive. Do not deskew with
-  `stamp + i * time_increment`.
+  `time_increment` is negative. The stamp is still not the first ray's time, so ray `i` of `n` was
+  measured near `stamp + (i - (n - 1)) * time_increment`, not `stamp + i * time_increment`.
 - With `inverted: true` the first ray is close to the stamp. It is not exact: samples are sorted by
   angle, `angle_compensate` moves them onto a fixed grid, and without it leading samples with no
   return are dropped.
