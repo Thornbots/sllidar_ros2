@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Runs the unmodified sllidar_node work loop against a scripted driver.
-
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -44,7 +42,7 @@ using Node = sl_lidar_response_measurement_node_hq_t;
 using Sweep = std::vector<Node>;
 using sensor_msgs::msg::LaserScan;
 
-// A sweep of evenly spaced samples; distance 0 is what the A2M8 reports for no return.
+// Distance 0 is what the A2M8 reports for no return.
 Sweep sweep(size_t count, float metres)
 {
   Sweep nodes(count);
@@ -57,7 +55,6 @@ Sweep sweep(size_t count, float metres)
   return nodes;
 }
 
-// One scripted read: how long it blocks, and how old the first sample is when it returns.
 struct Read
 {
   int blocks_ms;
@@ -75,12 +72,12 @@ class FakeDriver : public ILidarDriver
 {
 public:
   std::deque<Sweep> sweeps;
-  std::chrono::milliseconds read_time{0};  // How long every other read blocks.
-  std::function<bool()> repeat_sweep;  // While true, the first sweep is handed out again.
-  std::vector<Read> reads;  // Scripts timing per read, in place of read_time.
-  std::function<sl_u64(sl_u64)> corrupt_stamp;  // Replaces the SDK's first-sample time.
-  std::vector<int64_t> read_ns;  // System time when each scripted read began.
-  std::vector<int64_t> acquired_ns;  // System time of each scripted sweep's first sample.
+  std::chrono::milliseconds read_time{0};
+  std::function<bool()> repeat_sweep;
+  std::vector<Read> reads;  // used instead of read_time
+  std::function<sl_u64(sl_u64)> corrupt_stamp;
+  std::vector<int64_t> read_ns;  // system time each scripted read began
+  std::vector<int64_t> acquired_ns;  // system time of each sweep's first sample
   int grabs = 0;
   int starts = 0;
   int failing_starts = 0;
@@ -156,7 +153,7 @@ public:
       read_ns.push_back(systemNs());
       std::this_thread::sleep_for(std::chrono::milliseconds(read.blocks_ms));
       acquired_ns.push_back(systemNs() - read.age_ms * 1000000LL);
-      stamp = getus() - read.age_ms * 1000;  // The clock the SDK's unpackers use.
+      stamp = getus() - read.age_ms * 1000;
       if (corrupt_stamp) {stamp = corrupt_stamp(stamp);}
     } else if (grabs % 2 == 0) {std::this_thread::sleep_for(read_time);}
     if (sweeps.front().empty()) {
@@ -204,7 +201,6 @@ public:
   }
 
 private:
-  // 4000 samples/s, which gives the robot's 720 compensated beams.
   static LidarScanMode express()
   {
     LidarScanMode mode{};
@@ -217,7 +213,7 @@ private:
   sl_result start(LidarScanMode * used)
   {
     ++starts;
-    motor_on = true;  // The SDK spins the motor up before it sends the scan command.
+    motor_on = true;  // as the SDK does, before it sends the scan command
     if (failing_starts-- > 0) {return SL_RESULT_OPERATION_TIMEOUT;}
     scanning = true;
     *used = express();
@@ -247,7 +243,6 @@ protected:
     return own;
   }
 
-  // Runs work_loop() with these parameters and returns its exit code.
   int run(std::vector<std::string> parameters = {"angle_compensate:=true"})
   {
     std::vector<std::string> words{"test", "--ros-args"};
@@ -300,7 +295,6 @@ size_t returns(const LaserScan & scan)
 
 TEST_F(SllidarNode, CompensatedGridSurvivesEmptySweeps)
 {
-  // Real sweeps vary in length; empty first and mid-stream.
   driver->sweeps = {sweep(357, 0), sweep(355, 2), sweep(360, 0), sweep(353, 2)};
   EXPECT_EQ(run(), 0);
   ASSERT_EQ(scans.size(), 4u);
@@ -330,7 +324,6 @@ TEST_F(SllidarNode, UncompensatedEmptySweepTerminates)
 
 TEST_F(SllidarNode, PeriodDoesNotDependOnReadLatency)
 {
-  // The first and third sweeps are already waiting in the SDK; the second blocks.
   driver->sweeps = {sweep(357, 2), sweep(355, 2), sweep(357, 0)};
   driver->read_time = std::chrono::milliseconds(200);
   EXPECT_EQ(run(), 0);
@@ -345,7 +338,7 @@ TEST_F(SllidarNode, PeriodDoesNotDependOnReadLatency)
 
 TEST_F(SllidarNode, TimeIncrementFollowsMeasurementOrder)
 {
-  // Each sample's distance grows with measurement order, so the ranges show the ray order.
+  // Distance grows with measurement order, so the ranges show the ray order.
   Sweep ramp = sweep(360, 1);
   for (size_t i = 0; i < ramp.size(); ++i) {
     ramp[i].dist_mm_q2 = 4000 + 40 * i;
@@ -372,7 +365,6 @@ TEST_F(SllidarNode, TimeIncrementFollowsMeasurementOrder)
   }
 }
 
-// An 89 ms sweep: already waiting, just finished, after a long block, then waiting again.
 const std::vector<Read> kReads = {{0, 150}, {100, 95}, {200, 95}, {0, 180}};
 constexpr double kToleranceMs = 15;
 
@@ -444,7 +436,7 @@ TEST_F(SllidarNode, SimulatedTimeIsNotMixedWithTheSdkClock)
   driver->reads = {{0, 95}};
   EXPECT_EQ(run({"stamp_from_first_sample:=true", "use_sim_time:=true"}), 0);
   ASSERT_EQ(scans.size(), 1u);
-  EXPECT_EQ(rclcpp::Time(scans[0].header.stamp).nanoseconds(), 0);  // No /clock here.
+  EXPECT_EQ(rclcpp::Time(scans[0].header.stamp).nanoseconds(), 0);
 }
 
 TEST_F(SllidarNode, UnsupportedModeStopsTheMotorAndFails)
@@ -493,7 +485,7 @@ TEST_F(SllidarNode, TransientStartFailureRecovers)
 TEST_F(SllidarNode, LostScansStopTheMotorAndFail)
 {
   driver->sweeps = {sweep(355, 2), sweep(355, 2)};
-  driver->sweeps.resize(20);  // The port is gone: every later read times out.
+  driver->sweeps.resize(20);
   EXPECT_NE(run(), 0);
   EXPECT_EQ(driver->grabs, 5);
   EXPECT_FALSE(driver->motor_on);
@@ -513,8 +505,7 @@ TEST_F(SllidarNode, StoppedMotorIsNotALostLidar)
   auto stop = caller->create_client<std_srvs::srv::Empty>("stop_motor");
   driver->sweeps = {sweep(355, 2)};
   driver->sweeps.resize(20);
-  // A request sent before the node has matched the client is lost, so repeat it, and
-  // hold back the timeouts until the motor has stopped.
+  // A request sent before the client matches is lost, so repeat it, and hold back the timeouts.
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
   driver->repeat_sweep = [&] {
       if (!driver->motor_on || std::chrono::steady_clock::now() > deadline) {return false;}

@@ -52,10 +52,9 @@ using namespace sl;
 
 bool need_exit = false;
 
-// Each failed grab blocks for the SDK's 2 s timeout; the slowest lidar turns in well under 1 s.
+// Each failed grab blocks for the SDK's 2 s timeout.
 constexpr int MAX_FAILED_GRABS = 3;
 
-// A finished sweep waits in the SDK for at most about one more turn, unless we stall.
 constexpr std::chrono::microseconds MAX_SAMPLE_AGE = std::chrono::seconds(2);
 
 class SLlidarNode : public rclcpp::Node
@@ -203,7 +202,6 @@ class SLlidarNode : public rclcpp::Node
         return true;
     }
 
-    // Clears retry if another attempt cannot help.
     sl_result start_scan(LidarScanMode& current_scan_mode, bool& retry)
     {
         sl_result op_result;
@@ -238,9 +236,7 @@ class SLlidarNode : public rclcpp::Node
         return op_result;
     }
 
-    // ROS time of the SDK's first-sample time, which is on the host's CLOCK_MONOTONIC (steady_clock).
-    // Only the sample's age crosses clocks, so a ROS clock step cannot leave a stale offset behind.
-    // An unusable time gives the fallback, with a warning when that starts.
+    // Only the sample's age crosses from CLOCK_MONOTONIC, so a ROS clock step leaves no stale offset.
     rclcpp::Time first_sample_stamp(sl_u64 sample_us, const rclcpp::Time& fallback)
     {
         const auto steady_now = std::chrono::steady_clock::now().time_since_epoch();
@@ -399,7 +395,7 @@ public:
         }
         else
         {
-            // Exit so that supervision sees the failure, not a live node without scans.
+            // Exit so supervision restarts us.
             RCLCPP_ERROR(this->get_logger(),"Can not start scan: %08x! Stopping the motor and exiting", op_result);
             drv->setMotorSpeed(0);
             drv->stop();
@@ -417,15 +413,13 @@ public:
             op_result = drv->grabScanDataHqWithTimeStamp(nodes, count, first_sample_us);
             if (stamp_from_first_sample && op_result == SL_RESULT_OK)
                 start_scan_time = first_sample_stamp(first_sample_us, start_scan_time);
-            // One turn at the lidar's fixed sample rate. The read time is no measure of it: the
-            // SDK may already hold a finished sweep.
+            // Not the read time: the SDK may already hold a finished sweep.
             scan_duration = count * current_scan_mode.us_per_sample * 1e-6;
 
             if (op_result == SL_RESULT_OK) {
                 failed_grabs = 0;
                 op_result = drv->ascendScanData(nodes, count);
-                // It fails only when every sample is invalid. Compensation skips those, so an
-                // empty sweep keeps the fixed grid that rf2o locks onto at its first scan.
+                // Fails only when every sample is invalid; rf2o needs the fixed grid even then.
                 if (angle_compensate && op_result == SL_RESULT_OPERATION_FAIL) op_result = SL_RESULT_OK;
                 float angle_min = DEG2RAD(0.0f);
                 float angle_max = DEG2RAD(360.0f);
@@ -492,7 +486,7 @@ public:
                 failed_grabs++;
                 RCLCPP_WARN(this->get_logger(),"No scan from the lidar: %08x (%d of %d)", op_result, failed_grabs, MAX_FAILED_GRABS);
                 if (failed_grabs >= MAX_FAILED_GRABS) {
-                    // The SDK never reopens a lost port. Exit so that supervision starts afresh.
+                    // The SDK never reopens a lost port, so exit and let supervision restart us.
                     RCLCPP_ERROR(this->get_logger(),"Lidar scans lost. Stopping the motor and exiting");
                     drv->setMotorSpeed(0);
                     drv->stop();
@@ -532,8 +526,8 @@ public:
     std::string scan_mode;
     float scan_frequency;
     bool stamp_from_first_sample = false;
-    bool stamp_fallback = false;  // The last sweep's first-sample time was unusable.
-    bool motor_stopped = false;  // by the stop_motor service: no scans are expected
+    bool stamp_fallback = false;
+    bool motor_stopped = false;  // by the stop_motor service
     int failed_grabs = 0;
 
     ILidarDriver * drv;    

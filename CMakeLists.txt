@@ -85,8 +85,7 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_a2m8_launch test/test_a2m8_launch.py
     ENV "PYTEST_ADDOPTS=-p no:anyio")
 
-  # Lint only Thornbots files: Slamtec's sdk/, src/ and launch/ stay as upstream
-  # ships them, so merges from Slamtec stay clean. see AGENTS.md
+  # Lint only Thornbots files: reformatting Slamtec's would break upstream merges.
   file(GLOB_RECURSE _upstream RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}
     sdk/*
     src/sllidar_node.cpp
@@ -100,7 +99,6 @@ if(BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)
   ament_lint_auto_find_test_dependencies()
 
-  # The node against a scripted driver; only the SDK's driver factory is replaced.
   find_package(ament_cmake_gtest REQUIRED)
   set(_test_sdk ${SLLIDAR_SDK_SRC})
   list(FILTER _test_sdk EXCLUDE REGEX "/sl_lidar_driver\\.cpp$")
