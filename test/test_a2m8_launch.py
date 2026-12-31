@@ -7,7 +7,6 @@
 # is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
 # either express or implied. See the License for the specific language governing
 # permissions and limitations under the License.
-"""Both A2M8 launchers hand scan_mode to the driver."""
 
 from pathlib import Path
 
@@ -21,7 +20,6 @@ LAUNCH = Path(__file__).parents[1] / 'launch'
 
 
 def driver_parameters(name, monkeypatch, **arguments):
-    # The viewer only needs a path to its rviz config here, not an installed package.
     monkeypatch.setattr(
         'ament_index_python.packages.get_package_share_directory', lambda _: str(LAUNCH.parent))
     context = LaunchContext()

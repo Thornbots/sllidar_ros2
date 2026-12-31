@@ -14,52 +14,42 @@ SLAMTEC LIDAR Tutorial: <https://github.com/robopeak/rplidar_ros/wiki>
 
 ## Thornbots usage
 
-This fork is built as part of the workspace inside the Isaac ROS Jazzy container; follow the
-[workspace README](../README.md) instead of the standalone steps below. The robot launches
-`sllidar_node` from [`thornbots_pkg/launch/auto.launch.py`](../thornbots_pkg/launch/auto.launch.py),
-not from this package's launch files. The container's `/dev/rplidar` hotplug rule is
+This fork is built with the workspace inside the Isaac ROS Jazzy container; follow the
+[workspace README](../README.md), not the standalone steps below. The robot runs `sllidar_node` from
+[`auto.launch.py`](../thornbots_pkg/launch/auto.launch.py), so editing the launch files here does not
+change it. Its `/dev/rplidar` rule is
 [`98-rplidar.rules`](../isaac_ros_common/docker/udev_rules/98-rplidar.rules);
 `scripts/rplidar.rules` is only for a bare host.
 
-`sllidar_node` exits nonzero when a scan cannot start, or after three reads in a row (about 6 s)
-bring no scan, for example after the lidar is unplugged. It does not reopen the port itself:
-`auto.launch.py` respawns it; other launch files here do not. Stopping the motor with the
-`stop_motor` service does not count as lost scans.
+`sllidar_node` exits nonzero when a scan cannot start, or after about 6 s without a scan, such as when
+the lidar is unplugged. `auto.launch.py` respawns it; the launch files here do not. Stopping the motor
+with `stop_motor` does not count.
+
+Our changes to Slamtec's code, to keep when merging upstream:
+
+- `sllidar_node.cpp`: the exits above; a fixed grid even on empty sweeps, which rf2o needs; `scan_time`
+  from the sample count; a negative `time_increment` for reversed rays; the opt-in scan stamp.
+- The A2M8 launch files' `scan_mode` (Boost), `scripts/rplidar.rules`, `create_udev_rules.sh`'s package
+  name, and the CMake and `package.xml` edits for lint and tests. `test/` is ours.
 
 ### Scan stamp
 
-`stamp_from_first_sample` (bool, default `false`, read at startup) chooses the scan's
-`header.stamp`:
+`stamp_from_first_sample` (default `false`, read at startup) chooses `header.stamp`:
 
-- `false`: `now()` just before the blocking read. It depends on when the node asked, not on when
-  the lidar measured.
-- `true`: when the sweep's first sample was measured, as estimated by the SDK, in ROS time. If that
-  time is missing, in the future or over 2 s old, or `use_sim_time` is on, the node uses the read's
-  start time and warns when that begins.
+- `false`: `now()` just before the blocking read, so it depends on when the node asked.
+- `true`: the SDK's estimate of when the sweep's first sample was measured. If that is missing, in the
+  future or over 2 s old, or `use_sim_time` is on, the node falls back to the read's start and warns.
 
-Leave it off until the robot measurement
-([LIDAR-stamp](../docs/ROBOT_TESTS.md#lidar-and-camera)) shows it helps: it moves every scan's TF
-lookup, and offsets tuned to the old stamp must be tuned again.
+Leave it off until the robot measurement ([LIDAR-stamp](../docs/ROBOT_TESTS.md#lidar-and-camera)) shows
+it helps. It moves every scan's TF lookup, so offsets tuned to the old stamp must be tuned again. The
+estimate is the host's packet arrival time less nominal transmission and sample times, so USB and
+scheduling delays make it late. In dense and ultra-dense modes it is about one packet late as well.
 
-What the SDK time is:
+The stamp is the first *measured* sample, not the first published ray that `LaserScan` defines:
 
-- A host estimate for every model; this SDK never uses a device clock. The SDK takes
-  `CLOCK_MONOTONIC` when a packet has arrived, then subtracts the packet's nominal transmission
-  time, the samples after this one in the packet, and 1.5 sample periods. USB and scheduling delays
-  are not corrected, so they make the stamp late.
-- In dense and ultra-dense scan modes the SDK dates samples from the packet after theirs, so
-  the stamp is about one packet late. The A2M8's Express and Boost modes do not have this error.
-
-`LaserScan` defines the stamp as the time of the first published ray. Ours is the first *measured*
-sample, which differs:
-
-- With `inverted: false` (the robot's setting) rays are published in reverse of measurement order.
-  The stamped sample is near the last ray, the first ray was measured about `scan_time` later, and
-  `time_increment` is negative. The stamp is still not the first ray's time, so ray `i` of `n` was
-  measured near `stamp + (i - (n - 1)) * time_increment`, not `stamp + i * time_increment`.
-- With `inverted: true` the first ray is close to the stamp. It is not exact: samples are sorted by
-  angle, `angle_compensate` moves them onto a fixed grid, and without it leading samples with no
-  return are dropped.
+- `inverted: false` (the robot): rays are published in reverse, so `time_increment` is negative and ray
+  `i` of `n` was measured near `stamp + (i - (n - 1)) * time_increment`, not `stamp + i * time_increment`.
+- `inverted: true`: the first ray is close to the stamp, but not exact.
 
 ## Supported SLAMTEC LIDAR
 

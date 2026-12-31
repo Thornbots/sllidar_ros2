@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// The real SDK driver under another factory name: test_sllidar_node.cpp
-// supplies createLidarDriver() and borrows this one's ascendScanData().
+// Renamed: test_sllidar_node.cpp supplies createLidarDriver() and borrows this ascendScanData().
 #define createLidarDriver createSdkLidarDriver
 #include "../sdk/src/sl_lidar_driver.cpp"  // NOLINT(build/include)
